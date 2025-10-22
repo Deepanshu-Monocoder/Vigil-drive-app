@@ -13,6 +13,7 @@ import BottomNav from './components/BottomNav';
 import { ThemeProvider, useTheme } from './components/ThemeContext';
 import { Toaster } from './components/ui/sonner';
 import { toast } from 'sonner@2.0.3';
+import drowsinessDetection from './services/drowsinessDetection';
 
 export type Screen = 'home' | 'connection' | 'settings' | 'history' | 'profile' | 'alertSettings';
 
@@ -50,8 +51,14 @@ function AppContent() {
     eyeClosureThreshold: 3,
     alarmSound: true,
     vibration: true,
-    voiceAlert: false,
-    alarmTone: 'beep'
+    voiceAlert: true,
+    alarmTone: 'voice',
+    // Distraction Detection defaults
+    distractionDetection: true,
+    lookAwayThreshold: 5,
+    distractionReminderInterval: 6,
+    distractionAlertType: 'voice' as 'voice' | 'sound' | 'vibration' | 'all',
+    distractionAlertVolume: 0.8
   });
   const [alertSettings, setAlertSettings] = useState<{
     alertTypes: {
@@ -169,6 +176,8 @@ function AppContent() {
 
   const handleAlertDismiss = () => {
     setShowAlert(false);
+    // Stop the continuous alarm
+    drowsinessDetection.stopDrowsinessAlarm();
   };
 
   const handleNavigate = (screen: Screen, options?: { autoConnect?: boolean }) => {
@@ -195,6 +204,7 @@ function AppContent() {
             showAlert={showAlert}
             onStopAlarm={handleAlertDismiss}
             cameraStreamRef={cameraStreamRef}
+            settings={settings}
           />
         );
       case 'connection':

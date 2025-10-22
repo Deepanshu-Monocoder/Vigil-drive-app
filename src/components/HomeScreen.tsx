@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect, MutableRefObject } from 'react';
-import { motion } from 'motion/react';
-import { Settings, Eye, EyeOff, Camera, PlayCircle, StopCircle, AlertTriangle } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { Settings, Eye, EyeOff, Camera, PlayCircle, StopCircle, AlertTriangle, Activity } from 'lucide-react';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import type { Screen } from '../App';
+import drowsinessDetection, { type DetectionResult, type EyeStatus } from '../services/drowsinessDetection';
+import alarmService from '../services/alarmService';
 
 interface HomeScreenProps {
   isDetectionActive: boolean;
@@ -16,6 +18,14 @@ interface HomeScreenProps {
   showAlert?: boolean;
   onStopAlarm?: () => void;
   cameraStreamRef: MutableRefObject<MediaStream | null>;
+  settings?: {
+    sensitivity: number;
+    eyeClosureThreshold: number;
+    alarmSound: boolean;
+    vibration: boolean;
+    voiceAlert: boolean;
+    alarmTone: string;
+  };
 }
 
 export default function HomeScreen({
@@ -28,12 +38,20 @@ export default function HomeScreen({
   onEnterDrivingMode,
   showAlert = false,
   onStopAlarm,
-  cameraStreamRef
+  cameraStreamRef,
+  settings
 }: HomeScreenProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   // Use shared stream ref from parent instead of local ref
   const streamRef = cameraStreamRef;
   const [cameraError, setCameraError] = useState(false);
+  
+  // Drowsiness detection states
+  const [eyeStatus, setEyeStatus] = useState<EyeStatus>('Not detected');
+  const [detectionResult, setDetectionResult] = useState<DetectionResult | null>(null);
+  const [detectionError, setDetectionError] = useState<string | null>(null);
+  const [isInitializing, setIsInitializing] = useState(false);
 
   // Initialize camera when connected
   useEffect(() => {
@@ -124,6 +142,95 @@ export default function HomeScreen({
       };
     }
   }, [connectedCamera]);
+
+  // Initialize drowsiness detection when isDetectionActive changes
+  useEffect(() => {
+    const initDetection = async () => {
+      if (!isDetectionActive || !videoRef.current) {
+        // Stop detection if inactive
+        if (drowsinessDetection.getStatus().isRunning) {
+          drowsinessDetection.stopDetection();
+        }
+        return;
+      }
+
+      try {
+        setIsInitializing(true);
+        setDetectionError(null);
+        
+        console.log('🎬 Initializing drowsiness detection...');
+        
+        // Configure alarm service based on settings
+        if (settings) {
+          alarmService.updateSettings({
+            enabled: settings.alarmSound,
+            volume: 80, // Default volume, will be overridden by alert settings
+            tone: settings.alarmTone as any,
+            vibration: settings.vibration,
+            voiceAlert: settings.voiceAlert
+          });
+          
+          // Configure detection alarm
+          drowsinessDetection.setAlarmEnabled(settings.alarmSound);
+          
+          // Convert eye closure threshold (in seconds) to milliseconds
+          const thresholdMs = settings.eyeClosureThreshold * 1000;
+          drowsinessDetection.setEyeClosureThreshold(thresholdMs);
+          
+          // Set alarm cooldown to prevent spam (default 10 seconds)
+          drowsinessDetection.setAlarmCooldown(10000);
+          
+          console.log(`⚙️ Detection configured: Eye closure threshold = ${settings.eyeClosureThreshold}s, Alarm = ${settings.alarmSound ? 'ON' : 'OFF'}, Tone = ${settings.alarmTone}`);
+        }
+        
+        // Initialize with video and canvas elements
+        await drowsinessDetection.initialize(
+          videoRef.current,
+          canvasRef.current || undefined
+        );
+
+        // Subscribe to detection results
+        const unsubscribe = drowsinessDetection.onDetection((result: DetectionResult) => {
+          setEyeStatus(result.eyeStatus);
+          setDetectionResult(result);
+          
+          // Log for debugging
+          console.log('👁️ Detection:', {
+            eyes: result.eyeStatus,
+            leftEye: result.leftEyeOpen ? 'Open' : 'Closed',
+            rightEye: result.rightEyeOpen ? 'Open' : 'Closed',
+            pitch: result.headOrientation.pitch,
+            yaw: result.headOrientation.yaw,
+            roll: result.headOrientation.roll
+          });
+        });
+
+        // Start detection
+        await drowsinessDetection.startDetection();
+        
+        setIsInitializing(false);
+        console.log('✅ Drowsiness detection started');
+
+        // Cleanup function
+        return () => {
+          unsubscribe();
+        };
+      } catch (error) {
+        console.error('❌ Failed to initialize detection:', error);
+        setDetectionError(error instanceof Error ? error.message : 'Failed to start detection');
+        setIsInitializing(false);
+      }
+    };
+
+    initDetection();
+    
+    // Cleanup on unmount or when detection stops
+    return () => {
+      if (drowsinessDetection.getStatus().isRunning) {
+        drowsinessDetection.stopDetection();
+      }
+    };
+  }, [isDetectionActive]);
 
   const handleDetectionToggle = () => {
     if (isDetectionActive) {
@@ -251,14 +358,119 @@ export default function HomeScreen({
             </div>
           </div>
         ) : (
-          /* Live camera feed - NO OVERLAYS */
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            className="absolute inset-0 w-full h-full object-cover"
-          />
+          /* Live camera feed with detection overlay */
+          <>
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className="absolute inset-0 w-full h-full object-contain"
+            />
+            
+            {/* Canvas for detection visualization (overlays video when detection active) */}
+            {isDetectionActive && (
+              <canvas
+                ref={canvasRef}
+                width={640}
+                height={480}
+                className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+                style={{ zIndex: 10 }}
+              />
+            )}
+
+            {/* Detection Status Overlay */}
+            {isDetectionActive && (
+              <motion.div
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="absolute bottom-4 left-4 right-4 z-40"
+              >
+                <div className="bg-black/80 backdrop-blur-md rounded-2xl border border-[#00AEEF]/30 p-4 shadow-2xl">
+                  {/* Eye Status - Main Display */}
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-3">
+                      {eyeStatus === 'Open' ? (
+                        <div className="w-12 h-12 rounded-full bg-green-500/20 border-2 border-green-500 flex items-center justify-center">
+                          <Eye className="w-6 h-6 text-green-400" />
+                        </div>
+                      ) : eyeStatus === 'Closed' ? (
+                        <motion.div
+                          animate={{ scale: [1, 1.1, 1] }}
+                          transition={{ duration: 0.5, repeat: Infinity }}
+                          className="w-12 h-12 rounded-full bg-red-500/20 border-2 border-red-500 flex items-center justify-center"
+                        >
+                          <EyeOff className="w-6 h-6 text-red-400" />
+                        </motion.div>
+                      ) : (
+                        <div className="w-12 h-12 rounded-full bg-gray-500/20 border-2 border-gray-500 flex items-center justify-center">
+                          <Activity className="w-6 h-6 text-gray-400" />
+                        </div>
+                      )}
+                      
+                      <div>
+                        <div className="text-xs text-gray-400 mb-1">Eye Status</div>
+                        <div className={`text-lg font-bold ${
+                          eyeStatus === 'Open' ? 'text-green-400' :
+                          eyeStatus === 'Closed' ? 'text-red-400' :
+                          'text-gray-400'
+                        }`}>
+                          {eyeStatus}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Detection Confidence */}
+                    {detectionResult && detectionResult.faceDetected && (
+                      <div className="text-right">
+                        <div className="text-xs text-gray-400 mb-1">Confidence</div>
+                        <div className="text-sm text-white">
+                          {(detectionResult.confidence * 100).toFixed(0)}%
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Head Orientation */}
+                  {detectionResult && detectionResult.faceDetected && (
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div className="bg-[#00AEEF]/10 rounded-lg px-2 py-1.5 border border-[#00AEEF]/30">
+                        <div className="text-gray-400 mb-0.5">Pitch</div>
+                        <div className="text-white font-medium">{detectionResult.headOrientation.pitch}°</div>
+                      </div>
+                      <div className="bg-[#00AEEF]/10 rounded-lg px-2 py-1.5 border border-[#00AEEF]/30">
+                        <div className="text-gray-400 mb-0.5">Yaw</div>
+                        <div className="text-white font-medium">{detectionResult.headOrientation.yaw}°</div>
+                      </div>
+                      <div className="bg-[#00AEEF]/10 rounded-lg px-2 py-1.5 border border-[#00AEEF]/30">
+                        <div className="text-gray-400 mb-0.5">Roll</div>
+                        <div className="text-white font-medium">{detectionResult.headOrientation.roll}°</div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Error Display */}
+                  {detectionError && (
+                    <div className="mt-2 p-2 bg-red-500/10 border border-red-500/30 rounded-lg">
+                      <div className="text-xs text-red-400">{detectionError}</div>
+                    </div>
+                  )}
+
+                  {/* Initializing State */}
+                  {isInitializing && (
+                    <div className="mt-2 flex items-center gap-2 text-xs text-gray-400">
+                      <motion.div
+                        animate={{ rotate: 360 }}
+                        transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
+                        className="w-3 h-3 border-2 border-[#00AEEF] border-t-transparent rounded-full"
+                      />
+                      <span>Initializing detection...</span>
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </>
         )}
 
         {/* Camera label with blue indicator */}
@@ -457,8 +669,12 @@ export default function HomeScreen({
         {/* Face Detection Status */}
         <div className="bg-gradient-to-br from-[#1a2332] to-[#0f1419] dark:from-[#1a2332] dark:to-[#0f1419] light:from-white light:to-gray-50 border border-[#00AEEF]/20 light:border-[#00AEEF]/30 px-4 py-3 rounded-2xl shadow-[0_4px_16px_rgba(0,0,0,0.3)] light:shadow-[0_4px_16px_rgba(0,0,0,0.1)]">
           <div className="text-xs text-gray-400 dark:text-gray-400 light:text-gray-600 mb-1">Face Detected</div>
-          <div className="text-xs text-gray-400 dark:text-gray-400 light:text-gray-600">
-            N/A
+          <div className={`text-xs font-medium ${
+            detectionResult?.faceDetected 
+              ? 'text-green-400 dark:text-green-400 light:text-green-600' 
+              : 'text-gray-400 dark:text-gray-400 light:text-gray-600'
+          }`}>
+            {isDetectionActive ? (detectionResult?.faceDetected ? 'Yes' : 'No') : 'N/A'}
           </div>
         </div>
 
@@ -466,7 +682,15 @@ export default function HomeScreen({
         <div className="bg-gradient-to-br from-[#1a2332] to-[#0f1419] dark:from-[#1a2332] dark:to-[#0f1419] light:from-white light:to-gray-50 border border-[#00AEEF]/20 light:border-[#00AEEF]/30 px-4 py-3 rounded-2xl shadow-[0_4px_16px_rgba(0,0,0,0.3)] light:shadow-[0_4px_16px_rgba(0,0,0,0.1)]">
           <div className="text-xs text-gray-400 dark:text-gray-400 light:text-gray-600 mb-1">Eyes</div>
           <div className="flex items-center gap-1.5">
-            <span className="text-xs text-gray-400 dark:text-gray-400 light:text-gray-600">N/A</span>
+            <span className={`text-xs font-medium ${
+              eyeStatus === 'Open' 
+                ? 'text-green-400 dark:text-green-400 light:text-green-600' 
+                : eyeStatus === 'Closed' 
+                ? 'text-red-400 dark:text-red-400 light:text-red-600' 
+                : 'text-gray-400 dark:text-gray-400 light:text-gray-600'
+            }`}>
+              {isDetectionActive ? eyeStatus : 'N/A'}
+            </span>
           </div>
         </div>
       </div>

@@ -28,6 +28,7 @@ import { Separator } from './ui/separator';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './ui/collapsible';
 import { toast } from 'sonner@2.0.3';
 import type { Screen } from '../App';
+import alarmService from '../services/alarmService';
 
 interface SettingsScreenProps {
   settings: {
@@ -37,6 +38,12 @@ interface SettingsScreenProps {
     vibration: boolean;
     voiceAlert: boolean;
     alarmTone: string;
+    // Distraction Detection Settings
+    distractionDetection?: boolean;
+    lookAwayThreshold?: number;
+    distractionReminderInterval?: number;
+    distractionAlertType?: 'voice' | 'sound' | 'vibration' | 'all';
+    distractionAlertVolume?: number;
   };
   onSettingsChange: (settings: any) => void;
   onNavigate: (screen: Screen) => void;
@@ -57,9 +64,21 @@ export default function SettingsScreen({
   const [isAlertOpen, setIsAlertOpen] = useState(true);
   const [isUserOpen, setIsUserOpen] = useState(true);
 
-  const handleTestAlarm = () => {
+  const handleTestAlarm = async () => {
+    // Configure alarm service with current settings
+    alarmService.updateSettings({
+      enabled: settings.alarmSound,
+      volume: 80,
+      tone: settings.alarmTone as any,
+      vibration: settings.vibration,
+      voiceAlert: settings.voiceAlert
+    });
+
+    // Play test alarm
+    await alarmService.testAlarm();
+    
     toast.error('⚠️ Test Alarm!', {
-      description: 'This is how the alarm will sound',
+      description: `Playing ${settings.alarmTone} alarm`,
       duration: 3000
     });
   };
@@ -70,10 +89,63 @@ export default function SettingsScreen({
       eyeClosureThreshold: 3,
       alarmSound: true,
       vibration: true,
-      voiceAlert: false,
-      alarmTone: 'beep'
+      voiceAlert: true,
+      alarmTone: 'voice',
+      // Distraction Detection defaults
+      distractionDetection: true,
+      lookAwayThreshold: 5,
+      distractionReminderInterval: 6,
+      distractionAlertType: 'voice',
+      distractionAlertVolume: 0.8
     });
     toast.success('Settings reset to default');
+  };
+
+  // Preview distraction alert
+  const previewDistractionAlert = (type: 'voice' | 'sound' | 'vibration' | 'all', volume: number) => {
+    switch (type) {
+      case 'voice':
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance('Please look forward');
+          utterance.rate = 1.2;
+          utterance.pitch = 1.0;
+          utterance.volume = volume;
+          window.speechSynthesis.speak(utterance);
+        }
+        break;
+      case 'sound':
+        try {
+          const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+          const oscillator = audioContext.createOscillator();
+          const gainNode = audioContext.createGain();
+          
+          oscillator.connect(gainNode);
+          gainNode.connect(audioContext.destination);
+          
+          oscillator.frequency.value = 1000;
+          oscillator.type = 'sine';
+          
+          gainNode.gain.setValueAtTime(volume, audioContext.currentTime);
+          gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.3);
+          
+          oscillator.start(audioContext.currentTime);
+          oscillator.stop(audioContext.currentTime + 0.3);
+        } catch (error) {
+          console.error('Failed to play sound:', error);
+        }
+        break;
+      case 'vibration':
+        if ('vibrate' in navigator) {
+          navigator.vibrate([200, 100, 200]);
+        }
+        break;
+      case 'all':
+        previewDistractionAlert('voice', volume);
+        previewDistractionAlert('sound', volume);
+        previewDistractionAlert('vibration', volume);
+        break;
+    }
   };
 
   return (
@@ -155,19 +227,22 @@ export default function SettingsScreen({
                     {settings.eyeClosureThreshold}s
                   </span>
                 </div>
+                <p className="text-xs text-gray-500 mb-3">
+                  How long eyes must stay closed before alarm triggers
+                </p>
                 <Slider
                   value={[settings.eyeClosureThreshold]}
                   onValueChange={([value]) =>
                     onSettingsChange({ ...settings, eyeClosureThreshold: value })
                   }
                   min={1}
-                  max={5}
+                  max={15}
                   step={0.5}
                   className="[&_[role=slider]]:bg-[#00AEEF] [&_[role=slider]]:border-[#00AEEF] [&_[role=slider]]:shadow-[0_0_10px_rgba(0,174,239,0.5)]"
                 />
                 <div className="flex justify-between mt-2 text-xs text-gray-500">
-                  <span>1s</span>
-                  <span>5s</span>
+                  <span>1s (Very Sensitive)</span>
+                  <span>15s (Less Sensitive)</span>
                 </div>
               </div>
             </div>
@@ -303,9 +378,15 @@ export default function SettingsScreen({
                 <label className="text-sm text-gray-400 mb-2 block">Alarm Tone</label>
                 <Select
                   value={settings.alarmTone}
-                  onValueChange={(value) =>
-                    onSettingsChange({ ...settings, alarmTone: value })
-                  }
+                  onValueChange={(value) => {
+                    onSettingsChange({ ...settings, alarmTone: value });
+                    // Play preview of selected tone
+                    const alarmService = (window as any).alarmService;
+                    if (alarmService) {
+                      alarmService.updateSettings({ tone: value });
+                      alarmService.playAlarm();
+                    }
+                  }}
                 >
                   <SelectTrigger className="bg-[#0f1419] border-[#00AEEF]/30 rounded-xl h-12">
                     <SelectValue />
@@ -337,6 +418,177 @@ export default function SettingsScreen({
                 <ChevronRight className="w-5 h-5 text-gray-500" />
               </button>
             </div>
+                </div>
+              </CollapsibleContent>
+            </Collapsible>
+          </Card>
+        </motion.div>
+
+        {/* Distraction Detection Settings */}
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.15 }}
+        >
+          <Card className="bg-gradient-to-br from-[#1a1f2e] to-[#0f1419] dark:from-[#1a1f2e] dark:to-[#0f1419] light:from-white light:to-gray-50 border-[#00AEEF]/20 light:border-[#00AEEF]/30 shadow-[0_4px_16px_rgba(0,0,0,0.3)] light:shadow-[0_4px_16px_rgba(0,0,0,0.1)]">
+            <Collapsible defaultOpen={true}>
+              <CollapsibleTrigger className="w-full p-5 flex items-center justify-between hover:bg-[#00AEEF]/5 dark:hover:bg-[#00AEEF]/5 light:hover:bg-[#00AEEF]/5 transition-colors">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-[#00AEEF]/20 flex items-center justify-center">
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5 text-[#00AEEF]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+                      <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                  </div>
+                  <div className="text-left">
+                    <h2 className="text-white dark:text-white light:text-gray-900">Distraction Detection</h2>
+                    <p className="text-xs text-gray-400 dark:text-gray-400 light:text-gray-600">
+                      Look Forward Reminder settings
+                    </p>
+                  </div>
+                </div>
+                <ChevronDown className="w-5 h-5 text-[#00AEEF]" />
+              </CollapsibleTrigger>
+              
+              <CollapsibleContent>
+                <div className="px-5 pb-5">
+                  <div className="space-y-6">
+                    {/* Enable/Disable Distraction Detection */}
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-sm text-white">Enable Distraction Detection</div>
+                        <div className="text-xs text-gray-500">Alert when looking away from road</div>
+                      </div>
+                      <Switch
+                        checked={settings.distractionDetection !== false}
+                        onCheckedChange={(checked) =>
+                          onSettingsChange({ ...settings, distractionDetection: checked })
+                        }
+                      />
+                    </div>
+
+                    <Separator className="bg-[#00AEEF]/10" />
+
+                    {/* Look Away Delay Threshold */}
+                    <div>
+                      <div className="flex justify-between mb-3">
+                        <span className="text-sm text-gray-400">Delay Before Alert</span>
+                        <span className="text-sm text-[#00AEEF]">
+                          {settings.lookAwayThreshold || 5}s
+                        </span>
+                      </div>
+                      <div className="text-xs text-gray-500 mb-3">
+                        How long you can look away before reminder triggers
+                      </div>
+                      <Slider
+                        value={[settings.lookAwayThreshold || 5]}
+                        onValueChange={([value]) =>
+                          onSettingsChange({ ...settings, lookAwayThreshold: value })
+                        }
+                        min={1}
+                        max={10}
+                        step={0.5}
+                        className="[&_[role=slider]]:bg-[#00AEEF] [&_[role=slider]]:border-[#00AEEF] [&_[role=slider]]:shadow-[0_0_10px_rgba(0,174,239,0.5)]"
+                      />
+                      <div className="flex justify-between mt-2 text-xs text-gray-500">
+                        <span>1s (Very Sensitive)</span>
+                        <span>10s (Less Sensitive)</span>
+                      </div>
+                    </div>
+
+                    {/* Alert Repeat Interval */}
+                    <div>
+                      <div className="flex justify-between mb-3">
+                        <span className="text-sm text-gray-400">Alert Repeat Interval</span>
+                        <span className="text-sm text-[#00AEEF]">
+                          {settings.distractionReminderInterval || 6}s
+                        </span>
+                      </div>
+                      <div className="text-xs text-gray-500 mb-3">
+                        Time between repeated reminders if still looking away
+                      </div>
+                      <Slider
+                        value={[settings.distractionReminderInterval || 6]}
+                        onValueChange={([value]) =>
+                          onSettingsChange({ ...settings, distractionReminderInterval: value })
+                        }
+                        min={3}
+                        max={15}
+                        step={1}
+                        className="[&_[role=slider]]:bg-[#00AEEF] [&_[role=slider]]:border-[#00AEEF] [&_[role=slider]]:shadow-[0_0_10px_rgba(0,174,239,0.5)]"
+                      />
+                      <div className="flex justify-between mt-2 text-xs text-gray-500">
+                        <span>3s (Frequent)</span>
+                        <span>15s (Less Frequent)</span>
+                      </div>
+                    </div>
+
+                    {/* Alert Type */}
+                    <div>
+                      <div className="flex justify-between mb-3">
+                        <span className="text-sm text-gray-400">Alert Type</span>
+                      </div>
+                      <Select
+                        value={settings.distractionAlertType || 'voice'}
+                        onValueChange={(value) => {
+                          onSettingsChange({ ...settings, distractionAlertType: value });
+                          // Play preview of selected alert type
+                          previewDistractionAlert(value, settings.distractionAlertVolume || 0.8);
+                        }}
+                      >
+                        <SelectTrigger className="bg-[#0f1419] border-[#00AEEF]/30 rounded-xl h-12">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="bg-[#1a1f2e] border-[#00AEEF]/30">
+                          <SelectItem value="voice">Voice Alert</SelectItem>
+                          <SelectItem value="sound">Sound Beep</SelectItem>
+                          <SelectItem value="vibration">Vibration Only</SelectItem>
+                          <SelectItem value="all">All Alerts</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {/* Alert Volume */}
+                    <div>
+                      <div className="flex justify-between mb-3">
+                        <span className="text-sm text-gray-400">Alert Volume</span>
+                        <span className="text-sm text-[#00AEEF]">
+                          {((settings.distractionAlertVolume || 0.8) * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                      <Slider
+                        value={[(settings.distractionAlertVolume || 0.8) * 100]}
+                        onValueChange={([value]) =>
+                          onSettingsChange({ ...settings, distractionAlertVolume: value / 100 })
+                        }
+                        min={0}
+                        max={100}
+                        step={5}
+                        className="[&_[role=slider]]:bg-[#00AEEF] [&_[role=slider]]:border-[#00AEEF] [&_[role=slider]]:shadow-[0_0_10px_rgba(0,174,239,0.5)]"
+                      />
+                      <div className="flex justify-between mt-2 text-xs text-gray-500">
+                        <span>Muted</span>
+                        <span>Loud</span>
+                      </div>
+                    </div>
+
+                    {/* Info Box */}
+                    <div className="bg-[#00AEEF]/10 border border-[#00AEEF]/30 rounded-xl p-4">
+                      <div className="flex items-start gap-3">
+                        <Info className="w-5 h-5 text-[#00AEEF] mt-0.5 flex-shrink-0" />
+                        <div className="text-xs text-gray-300">
+                          <p className="font-medium mb-1">How it works:</p>
+                          <ul className="space-y-1 list-disc list-inside text-gray-400">
+                            <li>Monitors if your face/eyes are visible</li>
+                            <li>Tracks head orientation (looking away &gt;30°)</li>
+                            <li>Reminds you to look forward after delay</li>
+                            <li>Repeats reminder if still distracted</li>
+                            <li>Stops when you look forward again</li>
+                          </ul>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </CollapsibleContent>
             </Collapsible>
