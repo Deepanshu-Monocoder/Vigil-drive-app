@@ -318,6 +318,7 @@ This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) 
 ## 👨‍💻 Author
 
 **Deepanshu** ([@Deepanshu-Monocoder](https://github.com/Deepanshu-Monocoder))
+**Vishal** ([@VishInCode]((https://github.com/VishInCode))
 
 - GitHub: [Deepanshu-Monocoder](https://github.com/Deepanshu-Monocoder)
 - Project Link: [Vigil-drive-app](https://github.com/Deepanshu-Monocoder/Vigil-drive-app)
